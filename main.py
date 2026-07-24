@@ -1,3 +1,4 @@
+from _thread import lock
 from enum import StrEnum
 from pathlib import Path
 import string
@@ -24,22 +25,20 @@ class DatabaseRow(TypedDict):
 
 class Database:
     """
-    On-disk database with lock-protected writes.
+    File-backed database with lock-protected writes.
     """
 
-    state_file: Path
-    lock: threading.Lock
-
-    def __init__(self):
-        self.state_file = Path("state.json")
-        self.lock = threading.Lock()
-        if not self.state_file.exists():
-            self.state_file.write_text(json.dumps([]))
+    def __init__(self, state_file: str):
+        self.state_file = Path(state_file)
+        self.lock: lock = threading.Lock()
+        with self.lock:
+            if not self.state_file.exists():
+                self.state_file.write_text(json.dumps([]))
 
     @property
-    def _all_rows(self) -> list[DatabaseRow]:
+    def rows(self) -> list[DatabaseRow]:
         """
-        Read global state from disk.
+        Read database state from disk.
 
         Example of output:
         ```
@@ -51,22 +50,11 @@ class Database:
         """
         return list(json.loads(self.state_file.read_text()))
 
-    def get_row(self, key: str) -> DatabaseRow | None:
-        return next((item for item in self._all_rows if item["key"] == key), None)
-
-    def get_task_status(self, key: str) -> TaskStatus:
-        row: DatabaseRow | None = self.get_row(key)
-        if row is None:
-            return TaskStatus.missing
-        else:
-            return row["status"]
-
-    def get_task_output(self, key: str) -> str | None:
-        row: DatabaseRow | None = self.get_row(key)
-        if row is None:
-            return None
-        else:
-            return row["output"]
+    def _get_row_by_key(self, key: str) -> DatabaseRow | None:
+        return next(
+            (item for item in self.rows if item["key"] == key),
+            None,
+        )
 
     def write_row(self, row: DatabaseRow) -> None:
         """
@@ -75,26 +63,37 @@ class Database:
         Note: we first re-read the global state, to avoid race conditions with concurrent writes.
         """
         with self.lock:
-            print("IN THE LOCK")
-            rows: list[DatabaseRow] = self._all_rows
-            matching_row: DatabaseRow | None = next(
-                (item for item in rows if item["key"] == row["key"]), None
-            )
+            rows: list[DatabaseRow] = self.rows
+            matching_row: DatabaseRow | None = self._get_row_by_key(row["key"])
             if matching_row is None:
                 rows.append(row.copy())
             else:
                 row_index = rows.index(matching_row)
                 rows[row_index] = row.copy()
             self.state_file.write_text(
-                json.dumps(
-                    rows,
+                data=json.dumps(
+                    obj=rows,
                     indent=2,
                     sort_keys=True,
                 )
             )
 
+    def get_task_status(self, key: str) -> TaskStatus:
+        row: DatabaseRow | None = self._get_row_by_key(key)
+        if row is None:
+            return TaskStatus.missing
+        else:
+            return row["status"]
 
-database = Database()
+    def get_task_output(self, key: str) -> str | None:
+        row: DatabaseRow | None = self._get_row_by_key(key)
+        if row is None:
+            return None
+        else:
+            return row["output"]
+
+
+database = Database("database.json")
 
 
 def process_input_and_store_output(input: str):
@@ -124,10 +123,9 @@ def process_input_and_store_output(input: str):
         return
     elif status == TaskStatus.missing:
         print(
-            f"[{input}] Task has never run. Mark it as '{TaskStatus.submitted}' and run it."
+            f"[{input}] Task was never run. Mark it as '{TaskStatus.submitted}' and run it."
         )
         database.write_row({"key": key, "status": TaskStatus.submitted, "output": None})
-        print("written")
     else:
         raise RuntimeError("Unreachable branch")
 
