@@ -3,7 +3,7 @@ from pathlib import Path
 import string
 import json
 import time
-import filelock
+import threading
 import random
 from typing import TypedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -28,11 +28,11 @@ class Database:
     """
 
     state_file: Path
-    lock: filelock.FileLock
+    lock: threading.Lock
 
     def __init__(self):
         self.state_file = Path("state.json")
-        self.lock = filelock.FileLock(f"{self.state_file.as_posix()}.lock")
+        self.lock = threading.Lock()
         if not self.state_file.exists():
             self.state_file.write_text(json.dumps([]))
 
@@ -75,6 +75,7 @@ class Database:
         Note: we first re-read the global state, to avoid race conditions with concurrent writes.
         """
         with self.lock:
+            print("IN THE LOCK")
             rows: list[DatabaseRow] = self._all_rows
             matching_row: DatabaseRow | None = next(
                 (item for item in rows if item["key"] == row["key"]), None
